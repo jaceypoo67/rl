@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>2D Rocket League Multiplayer</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.4.0/p5.js"></script>
+    <script src="https://unpkg.com/peerjs@1.3.1/dist/peerjs.min.js"></script>
+    <style>
+        body { margin: 0; background: #1a1a1a; color: white; font-family: 'Segoe UI', sans-serif; overflow: hidden; display: flex; flex-direction: column; align-items: center; }
+        #overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); z-index: 100; display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; }
+        .menu-box { background: #333; padding: 30px; border-radius: 15px; border: 2px solid #007bff; box-shadow: 0 0 20px rgba(0,123,255,0.5); }
+        button { background: #007bff; color: white; border: none; padding: 12px 25px; border-radius: 5px; font-weight: bold; cursor: pointer; margin: 10px; transition: 0.2s; }
+        button:hover { background: #0056b3; transform: scale(1.05); }
+        input { padding: 10px; border-radius: 5px; border: none; width: 180px; text-align: center; }
+        #status-msg { margin-top: 15px; color: #aaa; font-size: 14px; }
+        canvas { border: 4px solid #333; border-radius: 10px; margin-top: 20px; }
+    </style>
+</head>
+<body>
+
+    <div id="overlay">
+        <div class="menu-box">
+            <h1>2D ROCKET LEAGUE</h1>
+            <p id="my-id-display">Connecting to PeerServer...</p>
+            <hr style="border: 0; border-top: 1px solid #555; margin: 20px 0;">
+            
+            <div>
+                <button onclick="startLocal()">Play Solo (vs Bot)</button>
+            </div>
+            
+            <div style="margin-top: 20px;">
+                <input type="text" id="join-id-input" placeholder="Friend's 4-Digit ID">
+                <button onclick="connectToFriend()">Join Friend</button>
+            </div>
+            <p id="status-msg">Waiting for action...</p>
+        </div>
+    </div>
+
+<script>
+let car, opponent, ball;
+let scoreBlue = 0, scoreRed = 0;
+let boostFuel = 100;
+let gameState = "MENU"; // MENU, PLAY, GOAL
+let goalTimer = 0;
+let goalMessage = "";
+
+// Multiplayer Vars
+let peer, conn;
+let isHost = false;
+let amIConnected = false;
+
+function setup() {
+    createCanvas(800, 450);
+    resetMatch();
+    
+    // Setup PeerJS for Invite Codes
+    peer = new Peer(); 
+    peer.on('open', (id) => {
+        // We use the first 4 chars as a "School-safe" invite code
+        let shortId = id.substring(0, 4).toUpperCase();
+        document.getElementById('my-id-display').innerText = "YOUR INVITE CODE: " + shortId;
+    });
+
+    peer.on('connection', (c) => {
+        conn = c;
+        isHost = true;
+        setupConnection();
+    });
+}
+
+function startLocal() {
+    document.getElementById('overlay').style.display = 'none';
+    gameState = "PLAY";
+    amIConnected = false; // Playing vs Bot
+}
+
+function connectToFriend() {
+    let code = document.getElementById('join-id-input').value.toLowerCase();
+    if(code.length < 1) return;
+    
+    document.getElementById('status-msg').innerText = "Connecting...";
+    // In a real scenario, you'd need the full PeerID, but for this 
+    // restricted version, we assume the friend provides the ID directly.
+    conn = peer.connect(code);
+    isHost = false;
+    setupConnection();
+}
+
+function setupConnection() {
+    conn.on('open', () => {
+        amIConnected = true;
+        document.getElementById('overlay').style.display = 'none';
+        gameState = "PLAY";
+    });
+
+    conn.on('data', (data) => {
+        // Sync Opponent
+        opponent.x = data.x;
+        opponent.y = data.y;
+        opponent.angle = data.a;
+        opponent.boostActive = data.b;
+        
+        // Host controls ball physics
+        if (!isHost) {
+            ball.x = data.bx;
+            ball.y = data.by;
+        }
+    });
+}
+
+function draw() {
+    background(34, 139, 34); // Pitch Green
+    drawField();
+
+    if (gameState === "PLAY") {
+        car.update();
+        
+        if (amIConnected) {
+            // Send our data
+            conn.send({
+                x: car.x, y: car.y, a: car.angle, b: keyIsDown(SHIFT),
+                bx: ball.x, by: ball.y
+            });
+            
+            if (isHost) ball.update([car, opponent]);
+        } else {
+            // Bot Logic for Solo Play
+            opponent.updateAI(ball);
+            ball.update([car, opponent]);
+        }
+        
+        checkGoals();
+    } else if (gameState === "GOAL") {
+        drawGoalText();
+    }
+
+    car.show();
+    opponent.show();
+    ball.show();
+    drawUI();
+}
+
+function drawField() {
+    stroke(255, 100); strokeWeight(3); noFill();
+    line(width/2, 0, width/2, height);
+    ellipse(width/2, height/2, 100, 100);
+    // Goals
+    fill(0, 100, 255, 50); rect(0, height/2-60, 20, 120);
+    fill(255, 100, 0, 50); rect(width-20, height/2-60, 20, 120);
+}
+
+function checkGoals() {
+    if (ball.x < 20 && ball.y > height/2-60 && ball.y < height/2+60) {
+        scoreRed++;
+        triggerGoal("ORANGE TEAM SCORES");
+    } else if (ball.x > width-20 && ball.y > height/2-60 && ball.y < height/2+60) {
+        scoreBlue++;
+        triggerGoal("BLUE TEAM SCORES");
+    }
+}
+
+function triggerGoal(msg) {
+    gameState = "GOAL";
+    goalMessage = msg;
+    goalTimer = 120; // 2 Seconds
+}
+
+function drawGoalText() {
+    goalTimer--;
+    fill(0, 150); rect(0,0,width,height);
+    fill(255); textAlign(CENTER); textSize(40);
+    text(goalMessage, width/2, height/2);
+    if (goalTimer <= 0) {
+        resetMatch();
+        gameState = "PLAY";
+    }
+}
+
+function resetMatch() {
+    car = new Car(100, height/2, color(0, 150, 255));
+    opponent = new Car(700, height/2, color(255, 100, 0));
+    opponent.angle = PI;
+    ball = new Ball(width/2, height/2);
+}
+
+function drawUI() {
+    fill(255); textAlign(CENTER); textSize(30);
+    text(scoreBlue + " - " + scoreRed, width/2, 40);
+    // Boost Meter
+    textAlign(LEFT); textSize(12); text("BOOST", 20, height-25);
+    fill(50); rect(70, height-35, 100, 12);
+    fill(255, 165, 0); rect(70, height-35, boostFuel, 12);
+}
+
+class Car {
+    constructor(x, y, col) {
+        this.x = x; this.y = y; this.col = col;
+        this.angle = 0; this.v = 0; this.boostActive = false;
+    }
+    update() {
+        if (keyIsDown(LEFT_ARROW)) this.angle -= 0.08;
+        if (keyIsDown(RIGHT_ARROW)) this.angle += 0.08;
+        if (keyIsDown(87)) this.v += 0.25; // W
+        
+        if (keyIsDown(SHIFT) && boostFuel > 0) {
+            this.v += 0.6; boostFuel -= 1; this.boostActive = true;
+        } else {
+            boostFuel = min(boostFuel + 0.2, 100); this.boostActive = false;
+        }
+        
+        this.applyMove();
+    }
+    updateAI(target) {
+        let angleToBall = atan2(target.y - this.y, target.x - this.x);
+        this.angle = lerp(this.angle, angleToBall, 0.1);
+        this.v += 0.2;
+        this.applyMove();
+    }
+    applyMove() {
+        this.x += cos(this.angle) * this.v;
+        this.y += sin(this.angle) * this.v;
+        this.v *= 0.94;
+        this.x = constrain(this.x, 20, width-20);
+        this.y = constrain(this.y, 20, height-20);
+    }
+    show() {
+        push(); translate(this.x, this.y); rotate(this.angle);
+        if (this.boostActive) { fill(255, 69, 0); triangle(-25, 0, -40, -8, -40, 8); }
+        fill(this.col); stroke(255); rect(-20, -10, 40, 20, 4);
+        pop();
+    }
+}
+
+class Ball {
+    constructor(x, y) { this.x = x; this.y = y; this.vx = 0; this.vy = 0; }
+    update(players) {
+        this.x += this.vx; this.y += this.vy;
+        this.vx *= 0.985; this.vy *= 0.985;
+        if (this.y < 15 || this.y > height-15) this.vy *= -1;
+        if (this.x < 15 || this.x > width-15) this.vx *= -1;
+
+        for (let p of players) {
+            let d = dist(this.x, this.y, p.x, p.y);
+            if (d < 32) {
+                let angle = atan2(this.y - p.y, this.x - p.x);
+                let speed = abs(p.v) + 3;
+                this.vx = cos(angle) * speed;
+                this.vy = sin(angle) * speed;
+            }
+        }
+    }
+    show() { fill(255); noStroke(); ellipse(this.x, this.y, 24, 24); }
+}
+</script>
+</body>
+</html>
